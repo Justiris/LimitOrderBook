@@ -11,8 +11,8 @@ public:
 private:
     Book* book;
 
-    void processAddLimitOrder(std::istringstream& iss);
-    void processCancelLimitOrder(std::istringstream& iss);
+    void processAddOrderRequest(std::istringstream& iss);
+    void processCancelOrderRequest(std::istringstream& iss);
 
 public:
     OrderPipeline(Book* book);

@@ -2,11 +2,14 @@
 #include "../include/Order.hpp"
 #include "../include/Book.hpp"
 #include <iostream>
+// Default logging stream; can be redirected for testing or file logging.
 std::ostream* Book::logStream = &std::cout;
 
 Book::Book() : buyTree(nullptr), sellTree(nullptr), lowestSell(nullptr), highestBuy(nullptr){}
 
-// When deleting the book need to ensure all used memory is freed
+// Destructor: free all allocated Orders and Limits. The Book owns the
+// Order* and Limit* pointers stored in the maps and is responsible for
+// deleting them to avoid memory leaks.
 Book::~Book()
 {
     for (auto& [id, order] : orderMap) {
@@ -45,11 +48,15 @@ Limit* Book::getHighestBuy() const
     return highestBuy;
 }
 
-// Add a new limit order to the book
-void Book::addLimitOrder(int orderId, bool buyOrSell, int shares, float limitPrice)
+// Public API: submit a new limit order request.
+// If the provided limit crosses the opposite best price, this function will
+// match as much as possible immediately (treating it partially like a
+// market order) then insert any remaining shares as a resting limit.
+void Book::addOrderRequest(int orderId, bool buyOrSell, int shares, float limitPrice)
 {
-    AVLTreeBalanceCount = 0;
-    // Account for order being executed immediately
+    // If the new limit crosses the opposite book edge, execute matches
+    // immediately. limitOrderAsMarketOrder returns the remaining shares
+    // that should be added as a resting limit (possibly zero).
     shares = limitOrderAsMarketOrder(orderId, buyOrSell, shares, limitPrice);
     
     Order* newOrder = new Order(orderId, buyOrSell, shares, limitPrice);
@@ -62,31 +69,31 @@ void Book::addLimitOrder(int orderId, bool buyOrSell, int shares, float limitPri
         addLimit(limitPrice, newOrder->getBuyOrSell());
     }
     limitMap.at(limitPrice)->append(newOrder);
-    // limitOrders.insert(newOrder);
 
 }
 
-// Delete a limit order from the book
-void Book::cancelLimitOrder(int orderId)
+// Cancel an existing order by id. If the parent limit becomes empty as a
+// result, the limit node is removed from the tree as well.
+void Book::cancelOrderRequest(int orderId)
 {
-    executedOrdersCount = 0;
-    AVLTreeBalanceCount = 0;
     Order* order = searchOrderMap(orderId);
 
     if (order != nullptr)
     {
         order->cancel();
-            if (order->getParentLimit()->getSize() == 0)
-            {   
-                deleteLimit(order->getParentLimit());
-            }
+        if (order->getParentLimit()->getSize() == 0)
+        {   
+            deleteLimit(order->getParentLimit());
+        }
         deleteFromOrderMap(orderId);
-        // limitOrders.erase(order);
         delete order;
     }
 }
 
-// When a limit order overlaps with the highest buy or lowest sell, execute it
+// Try to match a newly submitted limit order against the opposite side's
+// resting liquidity. This effectively treats the submitted limit as a
+// market order up to its limit price. Returns remaining shares that need
+// to be added to the book as a resting order (0 if fully executed).
 int Book::limitOrderAsMarketOrder(int orderId, bool buyOrSell, int shares, float limitPrice)
 {
     if (buyOrSell)
@@ -119,8 +126,14 @@ int Book::limitOrderAsMarketOrder(int orderId, bool buyOrSell, int shares, float
     }
 }
 
-// Function which actually executes the market order.
-// If the book is empty and can't complete market order then remaining order will be added as limit order
+// Helper that performs the actual matching against the book edge.
+// It repeatedly consumes entire head orders at the best price, deleting
+// filled orders and limits as necessary. If a head order is only partially
+// filled, it will be updated in place and the remaining submitter shares
+// are considered executed.
+//
+// Note: logging format here appears to follow a simple CSV-style trace
+// used by the author's testing harness.
 void Book::marketOrderHelper(int orderId, bool buyOrSell, int shares)
 {
     auto& bookEdge = buyOrSell ? highestBuy : lowestSell;
@@ -151,7 +164,8 @@ void Book::marketOrderHelper(int orderId, bool buyOrSell, int shares)
     }
 }
 
-// Get the height of a limit in a binary tree
+// Compute the height of the (sub)tree rooted at 'limit'. Used by AVL
+// balancing helpers and tests. An empty subtree has height 0.
 int Book::getLimitHeight(Limit* limit) const {
     if (limit == nullptr) {
         return 0; // Height of an empty tree is 0
@@ -163,7 +177,8 @@ int Book::getLimitHeight(Limit* limit) const {
     }
 }
 
-// Search the order map to find an order
+// Lookup an order by id. Returns nullptr and emits a message when not found.
+// (Printing here is convenient for debugging but may be noisy in unit tests.)
 Order* Book::searchOrderMap(int orderId) const
 {
     auto it = orderMap.find(orderId);
@@ -177,7 +192,8 @@ Order* Book::searchOrderMap(int orderId) const
     }
 }
 
-// Search the limit maps to find a limit
+// Lookup a limit node by price and side. Returns nullptr and prints a
+// diagnostic when not found.
 Limit* Book::searchLimitMaps(float limitPrice, bool buyOrSell) const
 {
     auto& limitMap = buyOrSell ? limitSellMap : limitBuyMap;
@@ -193,7 +209,9 @@ Limit* Book::searchLimitMaps(float limitPrice, bool buyOrSell) const
     }
 }
 
-// Add a new limit to the book
+// Create and insert a new Limit node into the appropriate tree and map.
+// This does not attach orders to the limit; callers should append orders
+// after insertion.
 void Book::addLimit(float limitPrice, bool buyOrSell)
 {
     auto& limitMap = buyOrSell ? limitSellMap : limitBuyMap;
@@ -214,8 +232,8 @@ void Book::addLimit(float limitPrice, bool buyOrSell)
     }
 }
 
-
-// Insert a limit into its binary search tree
+// Recursive BST insert. After inserting the node, the subtree is balanced
+// using AVL rotations and the updated subtree root is returned.
 Limit* Book::insert(Limit* root, Limit* limit, Limit* parent)
 {
     if (root == nullptr)
@@ -237,7 +255,8 @@ Limit* Book::insert(Limit* root, Limit* limit, Limit* parent)
 }
 
 
-// Update the edge of the book if new limit is on edge of the book
+// After inserting a new limit, update the best-price edge pointer if the
+// new limit becomes the new best on its side.
 void Book::updateBookEdgeInsert(Limit* newLimit)
 {
     if (newLimit->getBuyOrSell())
@@ -256,7 +275,9 @@ void Book::updateBookEdgeInsert(Limit* newLimit)
 }
 
 
-// Update the edge of the book if current edge of the book is emptied
+// When a limit is removed or emptied, update the book edge pointer to the
+// next best limit on that side. This function handles several tree shape
+// cases and walks parent/children pointers to select the replacement.
 void Book::updateBookEdgeRemove(Limit* limit)
 {
     auto& bookEdge = limit->getBuyOrSell() ? lowestSell : highestBuy;
@@ -290,7 +311,9 @@ void Book::updateBookEdgeRemove(Limit* limit)
 }
 
 
-// Change the root limit in the AVL tree if the root limit is deleted
+// When the current tree root is deleted, choose a new root consistent
+// with BST properties. This is a localized operation; full rebalancing
+// happens elsewhere after deletions.
 void Book::changeBookRoots(Limit* limit){
     auto& tree = limit->getBuyOrSell() ? sellTree : buyTree;
     if (limit == tree)
@@ -310,7 +333,10 @@ void Book::changeBookRoots(Limit* limit){
 }
 
 
-// Delete a limit after it has been emptied
+// Remove a Limit node from the book entirely. This adjusts edge pointers,
+// removes the node from maps, updates the tree root if necessary, deletes
+// the Limit object and then walks up the parent chain to rebalance the
+// tree via AVL rotations.
 void Book::deleteLimit(Limit* limit)
 {
     updateBookEdgeRemove(limit);
@@ -336,20 +362,20 @@ void Book::deleteLimit(Limit* limit)
     }
 }
 
-// Delete an order from the order map
+// Remove an entry from the order lookup map.
 void Book::deleteFromOrderMap(int orderId)
 {
     orderMap.erase(orderId);
 }
 
-// Delete a limit from the limit maps
+// Remove a limit from the price -> Limit* map for the given side.
 void Book::deleteFromLimitMaps(float limitPrice, bool buyOrSell)
 {
     auto& limitMap = buyOrSell ? limitSellMap : limitBuyMap;
     limitMap.erase(limitPrice);
 }
 
-// Get height difference between a limits children
+// Compute balance factor for AVL: height(left) - height(right)
 int Book::limitHeightDifference(Limit* limit) {
     int l_height = getLimitHeight(limit->getLeftChild());
     int r_height = getLimitHeight(limit->getRightChild());
@@ -359,7 +385,9 @@ int Book::limitHeightDifference(Limit* limit) {
 
 void Book::printLimit(float limitPrice, bool buyOrSell) const
 {
-    searchLimitMaps(limitPrice, buyOrSell)->print();
+    // Helper for debugging: print a specific limit's details.
+    auto *l = searchLimitMaps(limitPrice, buyOrSell);
+    if (l) l->print();
 }
 
 void Book::printOrder(int orderId) const
@@ -369,8 +397,12 @@ void Book::printOrder(int orderId) const
 
 void Book::printBookEdges() const
 {
-    std::cout << "Buy edge: " << highestBuy->getLimitPrice() 
-    << "Sell edge: " << lowestSell->getLimitPrice() << std::endl;
+    // Print best bid and best ask; check for empty sides.
+    if (highestBuy) std::cout << "Buy edge: " << highestBuy->getLimitPrice();
+    else std::cout << "Buy edge: <empty>";
+    if (lowestSell) std::cout << " Sell edge: " << lowestSell->getLimitPrice();
+    else std::cout << " Sell edge: <empty>";
+    std::cout << std::endl;
 }
 
 // Print out all the limit and stop levels and their liquidity
@@ -403,7 +435,10 @@ void Book::printOrderBook() const
     std::cout << "]" << std::endl;
 }
 
-// In order traversal of the binary search tree
+// In-order traversal that returns a vector of limit prices from the
+// (sub)tree rooted at 'root'. For the buy tree this will produce prices in
+// ascending order; callers are responsible for interpreting the order
+// relative to side semantics.
 std::vector<float> Book::inOrderTreeTraversal(Limit* root) const
 {
     std::vector<float> result;
@@ -421,43 +456,8 @@ std::vector<float> Book::inOrderTreeTraversal(Limit* root) const
     return result;
 }
 
-// Pre order traversal of the binary search tree
-std::vector<float> Book::preOrderTreeTraversal(Limit* root) const
-{
-    std::vector<float> result;
-    if (root == nullptr)
-        return result;
-
-    result.push_back(root->getLimitPrice());
-
-    std::vector<float> leftSubtree = preOrderTreeTraversal(root->getLeftChild());
-    result.insert(result.end(), leftSubtree.begin(), leftSubtree.end());
-    
-    std::vector<float> rightSubtree = preOrderTreeTraversal(root->getRightChild());
-    result.insert(result.end(), rightSubtree.begin(), rightSubtree.end());
-
-    return result;
-}
-
-// Post order traversal of the binary search tree
-std::vector<float> Book::postOrderTreeTraversal(Limit* root) const
-{
-    std::vector<float> result;
-    if (root == nullptr)
-        return result;
-
-    std::vector<float> leftSubtree = postOrderTreeTraversal(root->getLeftChild());
-    result.insert(result.end(), leftSubtree.begin(), leftSubtree.end());
-    
-    std::vector<float> rightSubtree = postOrderTreeTraversal(root->getRightChild());
-    result.insert(result.end(), rightSubtree.begin(), rightSubtree.end());
-    
-    result.push_back(root->getLimitPrice());
-
-    return result;
-}
-
-// RR rotation for AVL restructure
+// Right-Right rotation: promote parent's right child.
+// Returns the new subtree root after rotation.
 Limit* Book::rr_rotate(Limit* parent) {
     Limit* newParent = parent->getRightChild();
     parent->setRightChild(newParent->getLeftChild());
@@ -478,7 +478,8 @@ Limit* Book::rr_rotate(Limit* parent) {
     return newParent;
 }
 
-// LL rotation for AVL restructure
+// Left-Left rotation: promote parent's left child.
+// Returns the new subtree root after rotation.
 Limit* Book::ll_rotate(Limit* parent) {
     Limit* newParent = parent->getLeftChild();
     parent->setLeftChild(newParent->getRightChild());
@@ -499,21 +500,22 @@ Limit* Book::ll_rotate(Limit* parent) {
     return newParent;
 }
 
-// LR rotation for AVL restructure
+// Left-Right rotation: first rotate left child right, then rotate parent left.
 Limit* Book::lr_rotate(Limit* parent) {
     Limit* newParent = parent->getLeftChild();
     parent->setLeftChild(rr_rotate(newParent));
     return ll_rotate(parent);
 }
 
-// RL rotation for AVL restructure
+// Right-Left rotation: first rotate right child left, then rotate parent right.
 Limit* Book::rl_rotate(Limit* parent) {
     Limit* newParent = parent->getRightChild();
     parent->setRightChild(ll_rotate(newParent));
     return rr_rotate(parent);
 }
 
-// Check if the AVL tree needs to be restructured
+// Balance a subtree rooted at 'limit' using AVL rules. If a rotation is
+// performed, the returned pointer is the new root of that subtree.
 Limit* Book::balance(Limit* limit) {
     int bal_factor = limitHeightDifference(limit);
     if (bal_factor > 1) {

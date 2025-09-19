@@ -10,19 +10,20 @@ int main() {
 
     OrderPipeline orderPipeline(book);
 
-    // Start measuring time
+    // Start wall-clock timing to measure processing performance of the
+    // input trace. This is a simple benchmark used by the README.
     auto start = std::chrono::high_resolution_clock::now();
 
     orderPipeline.processOrdersFromFile("../data/input.txt");
 
-    // Stop measuring time
-    auto stop = std::chrono::high_resolution_clock::now();
-
-    // Calculate the duration
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(stop - start);
+    // End timing and compute elapsed milliseconds.
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
 
     std::cout << "Time taken to process orders: " << duration.count() << " milliseconds" << std::endl;
 
+    // Clean up heap-allocated Book instance. All internally owned Orders and
+    // Limits will be deleted by Book's destructor.
     delete book;
     return 0;
 }

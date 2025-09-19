@@ -2,6 +2,7 @@
 #include "../include/Order.hpp"
 #include <iostream>
 
+// Default logging stream; can be redirected for unit tests or file traces.
 std::ostream* Order::logStream = &std::cout;
 
 Order::Order(int _idNumber, bool _buyOrSell, int _shares, float _limit)
@@ -33,6 +34,10 @@ Limit* Order::getParentLimit() const
     return parentLimit;
 }
 
+// Reduce the number of shares on this order by 'orderedShares'. Update the
+// parent limit's total volume accordingly and emit a partial-fill log
+// record. The order remains on the limit's queue (it may be fully filled by
+// repeated calls).
 void Order::partiallyFillOrder(int orderedShares)
 { 
     shares -= orderedShares;
@@ -40,7 +45,9 @@ void Order::partiallyFillOrder(int orderedShares)
     parentLimit->partiallyFillTotalVolume(orderedShares);
 }
 
-// Remove order from its parent limit
+// Cancel this order: remove it from the parent limit's FIFO linked list and
+// decrement the limit's counters. This does not delete the Order object
+// itself; callers are responsible for freeing memory if needed.
 void Order::cancel()
 {
     if (prevOrder == nullptr)
@@ -62,7 +69,10 @@ void Order::cancel()
     parentLimit->size -= 1;
 }
 
-// Execute head order
+// Execute this order as the head of its limit queue. This updates the
+// parent limit's head/tail pointers and decrements its counters. The Order
+// object remains owned by the caller and will typically be deleted after
+// execution handling by the Book.
 void Order::execute()
 {
     if (logStream) *logStream << "3," << idNumber << std::endl;

@@ -1,6 +1,7 @@
 #include "../include/Limit.hpp"
 #include "../include/Order.hpp"
 #include <iostream>
+// Default log stream used by Limit instances (can be redirected for tests).
 std::ostream* Limit::logStream = &std::cout;
 
 Limit::Limit(float _limitPrice, bool _buyOrSell, int _size, int _totalVolume)
@@ -8,6 +9,11 @@ Limit::Limit(float _limitPrice, bool _buyOrSell, int _size, int _totalVolume)
     parent(nullptr), leftChild(nullptr), rightChild(nullptr),
     headOrder(nullptr), tailOrder(nullptr) {}
 
+// Destructor for Limit: when a Limit node is removed from the tree the
+// destructor rewires the parent's child pointer(s) and reattaches children
+// to preserve BST invariants. This function assumes that higher-level
+// bookkeeping (maps, order deletion) has already been handled by the
+// caller (Book::deleteLimit).
 Limit::~Limit()
 {
     if (parent != nullptr) {
@@ -33,7 +39,7 @@ Limit::~Limit()
             return;
         }
 
-        // Case 2: Node with two children
+        // Case 2: Node with two children — replace with in-order successor
         Limit* temp = rightChild;
 
         while (temp->getLeftChild() != nullptr) 
@@ -62,7 +68,9 @@ Limit::~Limit()
         }
     } else
     {
-        // Case 1: Node with only one child or no child
+        // Deleting the root node: handle child cases and promote a child
+        // appropriately. When root is replaced the new root's parent becomes
+        // nullptr.
         if (leftChild == nullptr && rightChild == nullptr) {
             return;
         } else if (leftChild == nullptr)
@@ -75,7 +83,7 @@ Limit::~Limit()
             return;
         }
         
-        // Case 2: Node with two children
+        // Root has two children — use in-order successor as replacement.
         Limit* temp = rightChild;
         while (temp->getLeftChild() != nullptr) {
             temp = temp->getLeftChild();
@@ -153,10 +161,15 @@ void Limit::setRightChild(Limit* newRightChild)
 
 void Limit::partiallyFillTotalVolume(int orderedShares)
 {
+    // Reduce total volume tracked at this limit when a child order is
+    // partially or fully executed.
     totalVolume -= orderedShares;
 }
 
-// Add an order to the limit
+// Append an Order to this limit's FIFO queue of resting orders. The limit
+// maintains a head/tail linked list of Order objects; appending sets the
+// order's parentLimit and next/prev pointers and updates size/volume
+// invariants.
 void Limit::append(Order *order)
 {
         if (headOrder == nullptr) {
@@ -170,26 +183,6 @@ void Limit::append(Order *order)
         size += 1;
         totalVolume += order->getShares();
         order->parentLimit = this;
-}
-
-void Limit::printForward() const
-{
-    Order* current = headOrder;
-    while (current != nullptr) {
-        std::cout << current->getOrderId() << " ";
-        current = current->nextOrder;
-    }
-    std::cout << std::endl;
-}
-
-void Limit::printBackward() const
-{
-    Order* current = tailOrder;
-    while (current != nullptr) {
-        std::cout << current->getOrderId() << " ";
-        current = current->prevOrder;
-    }
-    std::cout << std::endl;
 }
 
 void Limit::print() const

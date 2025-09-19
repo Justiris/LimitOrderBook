@@ -7,33 +7,41 @@
 #include <string>
 #include <chrono>
 #include <iostream>
+// Logging stream used to write CSV-style execution traces. Set during
+// processing to write output to a file.
 std::ostream* OrderPipeline::logStream = nullptr;
 
 OrderPipeline::OrderPipeline(Book* book) : book(book) {}
 
 void OrderPipeline::processOrdersFromFile(const std::string& filename) 
 {
-    /*
-    process orders from file, read first value in each line to determine type.
-    0: AddOrderRequest (input)
-    1: CancelOrderRequest (input)
-    2: TradeEvent (output)
-    3: OrderFullyFilled (output)
-    4: OrderPartiallyFilled (output)
-    */
+        /*
+        Process orders from a text file where each line is a space-separated
+        record. The first token is a numeric message type:
+            0: AddOrderRequest (input: orderId buyOrSell shares limitPrice)
+            1: CancelOrderRequest (input: orderId)
+
+        The implementation writes output events to ../data/output.txt using a
+        simple CSV-style trace format understood by the project's tests.
+        */
     std::ifstream file(filename);
     if (!file.is_open()) {
         std::cerr << "Error opening file: " << filename << std::endl;
         return;
     }
 
-    std::ofstream csvFile("../data/output.csv", std::ios::trunc); // Open in append mode
-    if (!csvFile.is_open()) {
+    // Truncate and open the output trace file for this run. The path is
+    // relative to the binary; tests assume ../data/output.txt for
+    // comparison with expected traces.
+    std::ofstream os("../data/output.txt", std::ios::trunc);
+    if (!os.is_open()) {
         std::cerr << "Error opening CSV file for writing." << std::endl;
         return;
     }
-    // Initialize logStream and propagate to Book, Limit, Order
-    logStream = &csvFile;
+
+    // Initialize the module-wide logStream and propagate it to the core
+    // data structures so they can emit execution trace records.
+    logStream = &os;
     Book::setLogStream(logStream);
     Limit::setLogStream(logStream);
     Order::setLogStream(logStream);
@@ -44,37 +52,27 @@ void OrderPipeline::processOrdersFromFile(const std::string& filename)
         std::string orderType;
         iss >> orderType;
 
-        auto start = std::chrono::steady_clock::now();
-        if (orderType == "0") processAddLimitOrder(iss);
-        else if (orderType == "1") processCancelLimitOrder(iss);
+        if (orderType == "0") processAddOrderRequest(iss);
+        else if (orderType == "1") processCancelOrderRequest(iss);
         else std::cerr << "Unknown order type: " << orderType << std::endl;
-
-        auto end = std::chrono::steady_clock::now();
-        auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start);
-        
-        /*
-        if (orderType == "0")
-        {
-            csvFile << orderType << "," << duration.count() << "," << 0 << "," << book->AVLTreeBalanceCount << std::endl;
-        } else {
-            csvFile << orderType << "," << duration.count() << "," << book->executedOrdersCount << ","  << book->AVLTreeBalanceCount << std::endl;
-        }
-        */
     }
+
+    std::cout << "Total executed orders: " << book->executedOrdersCount << std::endl;
+    std::cout << "Total AVL tree balance operations: " << book->AVLTreeBalanceCount << std::endl;
     file.close();
-    csvFile.close();
+    os.close();
 }
 
-void OrderPipeline::processAddLimitOrder(std::istringstream& iss) {
+void OrderPipeline::processAddOrderRequest(std::istringstream& iss) {
     int orderId, shares;
-    float limitPrice;
     bool buyOrSell;
+    float limitPrice;
     iss >> orderId >> buyOrSell >> shares >> limitPrice;
-    book->addLimitOrder(orderId, buyOrSell, shares, limitPrice);
+    book->addOrderRequest(orderId, buyOrSell, shares, limitPrice);
 }
 
-void OrderPipeline::processCancelLimitOrder(std::istringstream& iss) {
+void OrderPipeline::processCancelOrderRequest(std::istringstream& iss) {
     int orderId;
     iss >> orderId;
-    book->cancelLimitOrder(orderId);
+    book->cancelOrderRequest(orderId);
 }

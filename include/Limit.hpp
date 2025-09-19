@@ -38,9 +38,6 @@ public:
     void partiallyFillTotalVolume(int orderedShares);
 
     void append(Order *_order);
-
-    void printForward() const;
-    void printBackward() const;
     void print() const;
 };
 
